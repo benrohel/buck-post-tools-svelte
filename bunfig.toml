@@ -1,0 +1,2 @@
+[install.scopes]
+"@buck5" = "http://verdaccio.pipeline.nyc.k8s.buck.local/"

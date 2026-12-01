@@ -1,4 +1,4 @@
-import { child_process, os, path } from '@/lib/cep/node';
+import { child_process, fs, os, path } from '@/lib/cep/node';
 import { logModule } from '@/lib/logger';
 
 const { exec } = child_process;
@@ -41,6 +41,31 @@ export const openFile = async (filepath: string) => {
   } else if (os.platform() === 'win32') {
     const cmd = `start  ${filepath}`;
     exec(cmd);
+  }
+};
+
+/**
+ * Reveal a file in Finder (macOS) or Explorer (Windows) with the file selected.
+ * Falls back to opening the parent folder if the file itself is missing.
+ */
+export const revealInFinder = (filepath: string) => {
+  filepath = resolveHome(filepath);
+  const exists = fs.existsSync(filepath);
+  const onError = (error: Error | null) => {
+    if (error) log.error('Failed to reveal file', error, { filepath });
+  };
+
+  if (os.platform() === 'darwin') {
+    const args = exists ? ['-R', filepath] : [path.dirname(filepath)];
+    child_process.execFile('open', args, onError);
+  } else if (os.platform() === 'win32') {
+    const winPath = path.normalize(filepath);
+    // explorer.exe returns exit code 1 even on success, so errors are ignored
+    child_process.execFile(
+      'explorer.exe',
+      exists ? [`/select,${winPath}`] : [path.dirname(winPath)],
+      () => {},
+    );
   }
 };
 

@@ -9,11 +9,16 @@ interface AiService {
   apiKey: string;
 }
 
+/**
+ * Shot Explorer filters. Each list holds the selected values, an empty list
+ * means "All". Older versions stored a single string per filter, see
+ * normalizeFilterSelection in ShotExplorer.
+ */
 interface LatestBuck5LibrarySettings {
-  sequenceName: string;
-  shotName: string;
-  taskName: string;
-  extensionName: string;
+  sequenceName: string[];
+  shotName: string[];
+  taskName: string[];
+  extensionName: string[];
 }
 
 interface LatestBuck5AssetLibrarySettings {
@@ -43,10 +48,10 @@ export const defaultAppStore: AppStore = {
   showTooltips: false,
   defaultToBuck5ShotLibrary: false,
   latestBuck5LibrarySettings: {
-    sequenceName: '',
-    shotName: '',
-    taskName: '',
-    extensionName: '',
+    sequenceName: [],
+    shotName: [],
+    taskName: [],
+    extensionName: [],
   },
   latestBuck5AssetLibrarySettings: {
     libraryName: '',

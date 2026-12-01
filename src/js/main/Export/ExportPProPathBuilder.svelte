@@ -10,6 +10,8 @@
     Plus,
     Save,
     Pencil,
+    RefreshCw,
+    Minus,
   } from 'lucide-svelte';
   import { Tooltip } from '@svelte-plugins/tooltips';
   import SelectFolderWeb from '@/components/SelectFolder/SelectFolderWeb.svelte';
@@ -17,23 +19,24 @@
   import ModalSettings from '@/components/Modal/ModalSettings.svelte';
   import ModalConfirm from '@/components/Modal/ModalConfirm.svelte';
   import Toggle from '@/components/Toggle/Toggle.svelte';
-  import { lastFolderExport } from '@/stores/local-storage';
   import { appStore, appVersion } from '@/stores/app-store';
   import {
+    lastFolderExport,
+    pproShotExportRootFolder,
+    pproShotExportTaskVersion,
     storedExportSettings,
     storedExportRootFolder,
   } from '@/stores/local-storage';
   import { notifications } from '@/stores/notifications-store';
 
   import { path } from '@/lib/cep/node';
-  import { getRenderSettingsList, getOutputModules } from '@/lib/utils/aeft';
   import { generateId } from '@/lib/utils/utils';
   import { getExporterPresets, setExporterPresets } from '@/api/preferences';
   import {
     type Exporter,
     type PathItem,
-    type CompRenderData,
-    addToRenderQueue,
+    type ShotRenderData,
+    addShotsToAMEQueue,
     buildRenderPath,
   } from '@/api/exporter';
   import type { Option } from '@/types/models';
@@ -52,9 +55,11 @@
   let activeElement: HTMLInputElement | null = null;
   let tokenDropdownRef: HTMLDivElement | null = null;
   let modalConfirmOpen = false;
+  let missingTaskConfirmOpen = false;
   let useProjectFolder = false;
 
-  let dummyComp: CompRenderData = {} as CompRenderData;
+  // First selected timeline clip, used for the path preview
+  let dummyComp: ShotRenderData | null = null;
 
   // Available tokens for path construction
   const aeAvailableTokens = [
@@ -71,6 +76,7 @@
     { name: 'Project Name', token: '{projectName}' },
     { name: 'Version', token: '{version}' },
     { name: 'Task Name', token: '{task}' },
+    { name: 'Track Name', token: '{track}' },
   ];
 
   const availableTokens =
@@ -121,14 +127,14 @@
   $: {
     if (dummyComp && selectedExportPreset) {
       const renderFolder = useProjectFolder ? projectFolder : rootFolder;
-      // pathPreviews = buildRenderPath(
-      //   dummyComp,
-      //   $appStore.appId,
-      //   renderFolder,
-      //   getMemoizedPaths(pathStructure),
-      //   taskName,
-      //   version,
-      // );
+      pathPreviews = buildRenderPath(
+        { ...dummyComp, nodeId: 0 },
+        'PPRO',
+        renderFolder,
+        getMemoizedPaths(pathStructure),
+        taskName,
+        version,
+      );
     } else {
       pathPreviews = '';
     }
@@ -137,12 +143,24 @@
     ? findNodeById(pathStructure, selectedItemId)
     : null;
 
+  // Remember the root folder (picked or typed) when the setting is on.
+  // Uses its own key so the Sequence/XML/CSV exporters don't overwrite it.
+  $: if (rootFolder && $appStore.rememberLastExportPath) {
+    pproShotExportRootFolder.set(rootFolder);
+  }
+
+  // Remember the last task and version, restored on mount
+  let taskVersionRestored = false;
+  $: if (taskVersionRestored && $appStore.rememberLastExportPath) {
+    pproShotExportTaskVersion.set({ task: taskName ?? '', version });
+  }
+
+  // Last remembered root folder, falls back to the shared export folder
+  const getRememberedRootFolder = (): string =>
+    $pproShotExportRootFolder || $lastFolderExport || '';
+
   // Function to set the Root Folder
   const setRootFolder = (path: string) => {
-    if ($appStore.rememberLastExportPath) {
-      lastFolderExport.set(path);
-    }
-
     rootFolder = path;
   };
 
@@ -191,11 +209,26 @@
     value: { value: string; label: string },
   ) => {
     selectedOutputModuleMenuItem = value;
-    selectedOutputModule =
-      outputModules.find((module) => module.path === value.value) ?? '';
+    const module = outputModules.find((m) => m.path === value.value);
+    if (!module) return;
+    selectedOutputModule = module;
     pathStructure = updateNodeInTree(pathStructure, id, (node) => ({
       ...node,
-      outputModule: selectedOutputModule.name,
+      outputModule: module.name,
+    }));
+  };
+
+  // Version is a whole number >= 1
+  const setVersion = (value: number) => {
+    version = Number.isFinite(value) ? Math.max(1, Math.round(value)) : 1;
+  };
+
+  // Handles are stored per file node, whole frames >= 0
+  const handleOnChangeHandles = (id: string, value: number) => {
+    const handles = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+    pathStructure = updateNodeInTree(pathStructure, id, (node) => ({
+      ...node,
+      handles,
     }));
   };
 
@@ -294,6 +327,11 @@
     hasTask = selectedExportPreset.previewPath.includes('{task}');
   };
 
+  // File nodes store the AME preset file name (paths differ per user/machine).
+  // Buck presets are listed first, so they win over a user preset of the same name.
+  const findPresetByName = (name?: string): EPRFile | undefined =>
+    name ? outputModules.find((module) => module.name === name) : undefined;
+
   //Function to check if  outputModule template exists.
   const checkOutputModuleTemplate = (): string[] => {
     const fileNodes: PathItem[] = findNodesByType(pathStructure, 'file');
@@ -304,7 +342,7 @@
     );
     let missing: string[] = [];
     fileNodes.forEach((node) => {
-      if (!outputModules.find((o) => o === node.outputModule)) {
+      if (!findPresetByName(node.outputModule)) {
         if (!node.outputModule) {
           return;
         }
@@ -318,12 +356,13 @@
   const findOutputModule = (id: string) => {
     const node = findNodeById(pathStructure, id);
     if (node && node.outputModule) {
-      selectedOutputModule = outputModules.find(
-        (module) => module.path === node.outputModule,
-      ) as EPRFile;
-      selectedOutputModuleMenuItem = outputModulesSelectItems.find(
-        (om) => om.value === node.outputModule,
-      ) as Option<string>;
+      const module = findPresetByName(node.outputModule);
+      if (module) {
+        selectedOutputModule = module;
+        selectedOutputModuleMenuItem = outputModulesSelectItems.find(
+          (om) => om.value === module.path,
+        ) as Option<string>;
+      }
     }
   };
 
@@ -357,7 +396,7 @@
       name: '{shot}_{version}.{ext}',
       isEditing: true,
       path: '{shot}_{version}.{ext}',
-      outputModule: selectedOutputModule,
+      outputModule: selectedOutputModule?.name,
       parentId: parentId,
       children: [] as PathItem[],
     };
@@ -716,50 +755,94 @@
     modalOpen = false;
   };
 
-  const handleAddCompsToRenderQueue = async () => {
-    // find all file nodes in selected preset
+  const loadShots = async (silent: boolean): Promise<ShotRenderData[]> => {
+    try {
+      const res = JSON.parse(
+        await evalES(`getSelectedShotsForRender(${silent})`),
+      ) as { shots: ShotRenderData[] };
+      dummyComp = res.shots[0] ?? null;
+      return res.shots;
+    } catch (error) {
+      log.error('Failed to read selected clips', error as Error);
+      dummyComp = null;
+      return [];
+    }
+  };
+
+  // The template uses {task} but none was entered: ask before queueing,
+  // otherwise the token resolves to an empty string in every path
+  const handleAddToQueueClick = () => {
+    if (hasTask && !taskName?.trim()) {
+      missingTaskConfirmOpen = true;
+      return;
+    }
+    handleAddShotsToQueue();
+  };
+
+  const handleAddShotsToQueue = async () => {
     if (!selectedExportPreset) {
       return;
     }
 
     const renderRootFolder = useProjectFolder ? projectFolder : rootFolder;
-    const fileNodes = findNodesByType(selectedExportPreset.path, 'file');
-    const outputModules = fileNodes.map((node) => ({
-      outputModuleName: node.outputModule ?? 'Default',
-      outputModuleFilePath: path.resolve(renderRootFolder, node.path),
+    // Use the template as shown in the builder (including unsaved edits such
+    // as handles or presets), like the path preview does
+    const fileNodes = findNodesByType(pathStructure, 'file');
+
+    // Every file node needs an AME preset that exists on this machine
+    const missingPresets = fileNodes
+      .filter((node) => !findPresetByName(node.outputModule))
+      .map((node) => node.outputModule || `${node.name} (no preset)`);
+    if (missingPresets.length > 0) {
+      notifications.error(
+        `Missing AME preset: ${missingPresets.join(', ')}`,
+        4000,
+      );
+      return;
+    }
+
+    const shots = await loadShots(false);
+    if (shots.length === 0) {
+      return;
+    }
+
+    const outputs = fileNodes.map((node) => ({
+      presetPath: findPresetByName(node.outputModule)!.path,
+      outputFilePath: path.resolve(renderRootFolder, node.path),
+      handles: node.handles ?? 0,
     }));
 
     log.debug(
-      'Adding comps to render queue',
-      {
-        fileNodeCount: fileNodes.length,
-        renderRootFolder,
-      },
-      fileNodes,
+      'Adding shots to Media Encoder queue',
+      { shotCount: shots.length, fileNodeCount: fileNodes.length, renderRootFolder },
+      { shots, outputs },
     );
-    const comps = JSON.parse(await evalES('getSelectedCompsForRender()'))
-      .comps as CompRenderData[];
 
-    //for all comps add to render queue  with all files node option
-    for (const comp of comps) {
-      const options = {
+    try {
+      const result = await addShotsToAMEQueue(shots, {
         rootFolder: renderRootFolder,
-        outputModules: outputModules,
-        appId: $appStore.appId,
-        version: version,
+        outputs,
+        version,
         selectedTask: taskName ?? '',
-      };
-      log.debug(
-        'Render queue options',
-        {
-          compName: comp.compName,
-          version,
-          taskName,
-        },
-        options,
-      );
-      await addToRenderQueue(comp, options);
+      });
+      if (result.failed > 0) {
+        notifications.error(
+          `${result.failed} encode(s) could not be queued in Media Encoder`,
+          4000,
+        );
+      }
+      if (result.queued > 0) {
+        notifications.success(
+          `${result.queued} encode(s) added to the Media Encoder queue`,
+          3000,
+        );
+      }
+    } catch (error) {
+      log.error('Failed to queue shots in Media Encoder', error as Error);
+      notifications.error('Failed to queue shots in Media Encoder', 3000);
+      return;
     }
+
     // Save settings if enabled
     if ($appStore.rememberLastExportPreset && selectedExportPreset) {
       storedExportSettings.set(selectedExportPreset.name);
@@ -817,9 +900,11 @@
       log.debug('Component mounting', { appId: $appStore.appId });
 
       if ($appStore.rememberLastExportPath) {
-        lastFolderExport.set($lastFolderExport);
+        rootFolder = getRememberedRootFolder();
+        taskName = $pproShotExportTaskVersion?.task ?? '';
+        setVersion($pproShotExportTaskVersion?.version ?? 1);
       }
-      rootFolder = $lastFolderExport;
+      taskVersionRestored = true;
 
       log.debug('Calling getProjectDir()...');
       try {
@@ -830,13 +915,10 @@
         projectFolder = rootFolder; // Fallback to root folder
       }
 
-      log.debug('Getting all tracks clips for node...');
-      const allClips = await evalES('getAllTracksClipsForNode()');
-      // dummyComp = comps[0];
-      console.log(allClips);
-      log.debug('Dummy comp loaded', { compName: dummyComp?.shotName });
+      // Selected timeline clips feed the path preview, no alert if none
+      await loadShots(true);
+      log.debug('Preview shot loaded', { shotName: dummyComp?.compName });
 
-      //   log.debug('Calling getOutputModulesTemplates()...');
       const buckPresets = await BUCK_AME_PRESETS();
       const renderSettings = await USER_AME_PRESETS($appVersion);
       outputModules = [...buckPresets, ...renderSettings];
@@ -850,9 +932,6 @@
 
       // Get Stored Settings
 
-      if ($appStore.rememberLastExportPath) {
-        rootFolder = $lastFolderExport;
-      }
       exportPresets = await getExporterPresets($appStore.appId);
       log.debug('Export presets loaded', { count: exportPresets.length });
 
@@ -978,10 +1057,39 @@
       </div>
     {/if}
     <div class="flex-row-end">
-      <label for="increment">Version Number: </label>
-      <input type="number" placeholder="Version" bind:value={version} />
+      <label for="version-number">Version Number: </label>
+      <div class="number-stepper">
+        <button
+          class="outline stepper"
+          title="Previous version"
+          disabled={version <= 1}
+          on:click={() => setVersion(version - 1)}
+        >
+          <Minus size={14} />
+        </button>
+        <input
+          id="version-number"
+          type="number"
+          min="1"
+          step="1"
+          placeholder="Version"
+          value={version}
+          on:change={(e) => setVersion(e.currentTarget.valueAsNumber)}
+        />
+        <button
+          class="outline stepper"
+          title="Next version"
+          on:click={() => setVersion(version + 1)}
+        >
+          <Plus size={14} />
+        </button>
+      </div>
     </div>
     <div class="preview">
+      <button
+        title="Refresh preview from the selected clips"
+        on:click={() => loadShots(false)}><RefreshCw /></button
+      >
       <div class="preview-header">Preview:</div>
       <div class="preview-path">
         {pathPreviews}
@@ -994,7 +1102,7 @@
       <button
         title={'Add to Queue'}
         class="active"
-        on:click={handleAddCompsToRenderQueue}
+        on:click={handleAddToQueueClick}
         disabled={!isReady}>Add To Queue</button
       >
     </div>
@@ -1064,6 +1172,47 @@
                       selectedOutputModuleMenuItem,
                     )}
                 />
+                <div
+                  class="number-stepper"
+                  title="Handles: frames added before and after each shot, taken from the source media (0 = export the timeline range)"
+                >
+                  <span>Handles</span>
+                  <button
+                    class="outline stepper"
+                    title="Remove a handle frame"
+                    disabled={(selectedNode.handles ?? 0) <= 0}
+                    on:click={() =>
+                      handleOnChangeHandles(
+                        selectedNode.id,
+                        (selectedNode.handles ?? 0) - 1,
+                      )}
+                  >
+                    <Minus size={14} />
+                  </button>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    aria-label="Handles"
+                    value={selectedNode.handles ?? 0}
+                    on:change={(e) =>
+                      handleOnChangeHandles(
+                        selectedNode.id,
+                        e.currentTarget.valueAsNumber,
+                      )}
+                  />
+                  <button
+                    class="outline stepper"
+                    title="Add a handle frame"
+                    on:click={() =>
+                      handleOnChangeHandles(
+                        selectedNode.id,
+                        (selectedNode.handles ?? 0) + 1,
+                      )}
+                  >
+                    <Plus size={14} />
+                  </button>
+                </div>
               {/if}
 
               <Tooltip
@@ -1204,7 +1353,11 @@
                       >
                         <span class="item-name">{node.name || '[empty]'}</span>
                         {#if node.type === 'file' && node.outputModule}
-                          <span class="exporter">{node.outputModule}</span>
+                          <span class="exporter"
+                            >{node.outputModule}{node.handles
+                              ? ` · ${node.handles}f handles`
+                              : ''}</span
+                          >
                         {/if}
                       </div>
                     {/if}
@@ -1300,6 +1453,16 @@
       </div>
     </div>
   </ModalSettings>
+{/if}
+
+{#if missingTaskConfirmOpen}
+  <ModalConfirm
+    question="No task entered, the {'{task}'} token will be empty in the export paths. Add to the queue anyway?"
+    onClose={() => (missingTaskConfirmOpen = false)}
+    onConfirm={(confirmed) => {
+      if (confirmed) handleAddShotsToQueue();
+    }}
+  />
 {/if}
 
 {#if modalConfirmOpen}
@@ -1449,6 +1612,34 @@
   .item-name {
     font-family: monospace;
     text-align: left;
+  }
+
+  // Number field between - and + buttons (handles, version)
+  .number-stepper {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+
+    input {
+      width: 40px;
+      text-align: center;
+      // Hide the native spinner, the -/+ buttons replace it
+      -moz-appearance: textfield;
+      &::-webkit-outer-spin-button,
+      &::-webkit-inner-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+      }
+    }
+
+    .stepper {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px;
+    }
   }
 
   .exporter {

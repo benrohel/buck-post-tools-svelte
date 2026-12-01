@@ -510,16 +510,17 @@
                 {#if node.type === 'file' && showFileActions}
                   <div class="flex-row-end">
                     <button
-                      disabled={fileExistsInProject(node)}
+                      title="Reveal in Finder"
                       on:click={() => handleRevealFile(node.id)}
                       ><ExternalLink size="16" color="white" /></button
                     >
                     <button
-                      disabled={fileExistsInProject(node)}
+                      title="Open"
                       on:click={() => handleOpenFile(node.id)}
                       ><Eye size="16" color="white" /></button
                     >
                     <button
+                      title="Import"
                       disabled={fileExistsInProject(node)}
                       on:click={() => handleImportFile(node.id)}
                       ><Download size="16" color="white" /></button

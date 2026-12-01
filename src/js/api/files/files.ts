@@ -1,7 +1,7 @@
 import { fs, os, path } from '@/lib/cep/node';
 const { fdir } = require('fdir');
 import { logModule } from '@/lib/logger';
-import { extractVersion } from '@/api/buck-library';
+import { extractVersion, SHARED_FOLDER as BUCK_SHARED_FOLDER } from '@/api/buck-library';
 
 const log = logModule('files');
 
@@ -362,12 +362,12 @@ export const getAeOutputModulesAEP = () => {
     : templateFilePath;
 };
 
-export const SHARED_FOLDER = () => {
-  const platformRoot =
-    os.platform() === 'win32' ? '\\\\buck' : '/Volumes';
-
-  return path.join(platformRoot, 'globalprefs', 'SHARED');
-};
+/**
+ * Shared globalprefs folder. Delegates to buck-library, which checks every
+ * mount location (/buck, /System/Volumes/Data/buck, /Volumes, \\buck) and
+ * returns '' when the share isn't reachable.
+ */
+export const SHARED_FOLDER = (): string => BUCK_SHARED_FOLDER();
 
 export const PRODUCTION_ROOT = (projectPath: string) => {
   const productionRegex = /^(.*?)Production/;
@@ -500,23 +500,39 @@ export interface EPRFile {
 
 
 
+/** Lists the .epr files of a folder, or [] if the folder doesn't exist. */
+const listEprFiles = (folder: string): EPRFile[] => {
+  if (!folder || !fs.existsSync(folder)) return [];
+  return fs
+    .readdirSync(folder)
+    .filter((f) => f.endsWith('.epr') && !f.startsWith('.'))
+    .map((f) => ({ name: f, path: path.join(folder, f) }));
+};
+
+/**
+ * User presets saved in Media Encoder for the given app version
+ * (~/Documents/Adobe/Adobe Media Encoder/<major>.0/Presets).
+ * The folder only exists once a preset has been saved in that AME version,
+ * so a missing folder returns [].
+ */
 export const USER_AME_PRESETS = async (appVersion: string): Promise<EPRFile[]> => {
   const majorVersion = appVersion.match(/\d+/)?.[0];
-  const userFolder = os.homedir();
+  if (!majorVersion) return [];
   const presetsFolder = path.join(
-    userFolder,
+    os.homedir(),
     'Documents',
     'Adobe',
     'Adobe Media Encoder',
     `${majorVersion}.0`,
     'Presets'
   );
-
-  return fs.readdirSync(presetsFolder).filter((f) => f.endsWith('.epr')).map((f) => ({ name: f, path: path.join(presetsFolder, f) }));
+  return listEprFiles(presetsFolder);
 };
 
+/** Buck presets from the shared globalprefs (SHARED/AME/presets), [] if unreachable. */
 export const BUCK_AME_PRESETS = async (): Promise<EPRFile[]> => {
-  const buckAmeFolder = path.join(SHARED_FOLDER(), 'AME', 'presets');
-  return fs.readdirSync(buckAmeFolder).filter((f) => f.endsWith('.epr')).map((f) => ({ name: f, path: path.join(buckAmeFolder, f) }));
+  const sharedFolder = SHARED_FOLDER();
+  if (!sharedFolder) return [];
+  return listEprFiles(path.join(sharedFolder, 'AME', 'presets'));
 }
 

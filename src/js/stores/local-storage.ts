@@ -106,6 +106,18 @@ export const storedExportRootFolder = createLocalStore<string>(
   ''
 );
 
+/** Root folder of the Premiere Pro shot export (Export Path Builder). */
+export const pproShotExportRootFolder = createLocalStore<string>(
+  'pproshotexportrootfolder',
+  ''
+);
+
+/** Last task and version of the Premiere Pro shot export. */
+export const pproShotExportTaskVersion = createLocalStore<{
+  task: string;
+  version: number;
+}>('pproshotexporttaskversion', { task: '', version: 1 });
+
 export const localAppStore = createLocalStore<AppStore>(
   'localappstore',
   defaultAppStore

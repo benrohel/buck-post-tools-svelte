@@ -15,6 +15,7 @@
   const log = logModule('export-container');
 
   import type { Option, SelectToolItem } from '@/types/models';
+    import ExportPProPathBuilder from './ExportPProPathBuilder.svelte';
 
   const exportModes: SelectToolItem[] = [
     {
@@ -53,12 +54,12 @@
       component: ExportPathBuilder,
       apps: ['AEFT'],
     },
-    // {
-    //   value: 'shots',
-    //   label: 'Shots',
-    //   component: ExportPproPathBuilder,
-    //   apps: ['PPRO'],
-    // },
+    {
+      value: 'shots',
+      label: 'Shots',
+      component: ExportPProPathBuilder,
+      apps: ['PPRO'],
+    },
   ];
 
   let filteredModes = exportModes.filter((m) =>

@@ -11,6 +11,7 @@
     Save,
     Pencil,
     RefreshCw,
+    Minus,
   } from 'lucide-svelte';
   import { Tooltip } from '@svelte-plugins/tooltips';
   import SelectFolderWeb from '@/components/SelectFolder/SelectFolderWeb.svelte';
@@ -49,6 +50,7 @@
   let activeElement: HTMLInputElement | null = null;
   let tokenDropdownRef: HTMLDivElement | null = null;
   let modalConfirmOpen = false;
+  let missingTaskConfirmOpen = false;
   let useProjectFolder = false;
 
   let dummyComp: CompRenderData = {} as CompRenderData;
@@ -706,6 +708,21 @@
     modalOpen = false;
   };
 
+  // Version is a whole number >= 1
+  const setVersion = (value: number) => {
+    version = Number.isFinite(value) ? Math.max(1, Math.round(value)) : 1;
+  };
+
+  // The template uses {task} but none was entered: ask before queueing,
+  // otherwise the token resolves to an empty string in every path
+  const handleAddToRenderQueueClick = () => {
+    if (hasTask && !taskName?.trim()) {
+      missingTaskConfirmOpen = true;
+      return;
+    }
+    handleAddCompsToRenderQueue();
+  };
+
   const handleAddCompsToRenderQueue = async () => {
     // find all file nodes in selected preset
     if (!selectedExportPreset) {
@@ -1001,8 +1018,33 @@
       </div>
     {/if}
     <div class="flex-row-end">
-      <label for="increment">Version Number: </label>
-      <input type="number" placeholder="Version" bind:value={version} />
+      <label for="version-number">Version Number: </label>
+      <div class="number-stepper">
+        <button
+          class="outline stepper"
+          title="Previous version"
+          disabled={version <= 1}
+          on:click={() => setVersion(version - 1)}
+        >
+          <Minus size={14} />
+        </button>
+        <input
+          id="version-number"
+          type="number"
+          min="1"
+          step="1"
+          placeholder="Version"
+          value={version}
+          on:change={(e) => setVersion(e.currentTarget.valueAsNumber)}
+        />
+        <button
+          class="outline stepper"
+          title="Next version"
+          on:click={() => setVersion(version + 1)}
+        >
+          <Plus size={14} />
+        </button>
+      </div>
     </div>
     <div class="preview">
       <button on:click={loadComps}><RefreshCw /></button>
@@ -1018,7 +1060,7 @@
       <button
         title={'Add to Render Queue'}
         class="active"
-        on:click={handleAddCompsToRenderQueue}
+        on:click={handleAddToRenderQueueClick}
         disabled={!isReady}>Add To Render Queue</button
       >
     </div>
@@ -1324,6 +1366,16 @@
       </div>
     </div>
   </ModalSettings>
+{/if}
+
+{#if missingTaskConfirmOpen}
+  <ModalConfirm
+    question="No task entered, the {'{task}'} token will be empty in the render paths. Add to the render queue anyway?"
+    onClose={() => (missingTaskConfirmOpen = false)}
+    onConfirm={(confirmed) => {
+      if (confirmed) handleAddCompsToRenderQueue();
+    }}
+  />
 {/if}
 
 {#if modalConfirmOpen}
@@ -1685,6 +1737,34 @@
     max-height: 150px;
     overflow-y: auto;
     text-align: initial;
+  }
+
+  // Number field between - and + buttons (version)
+  .number-stepper {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+
+    input {
+      width: 40px;
+      text-align: center;
+      // Hide the native spinner, the -/+ buttons replace it
+      -moz-appearance: textfield;
+      &::-webkit-outer-spin-button,
+      &::-webkit-inner-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+      }
+    }
+
+    .stepper {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px;
+    }
   }
 
   .path-item-preview {

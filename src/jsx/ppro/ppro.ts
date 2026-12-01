@@ -1217,3 +1217,178 @@ export const addGap = ({ gap, trackName }: GapOptions) => {
 //     return '';
 //   }
 // };
+//// EXPORT PATH BUILDER
+
+/**
+ * Selected video clips of the active sequence, shaped like the After Effects
+ * comp render data so the Export Path Builder can resolve the same tokens.
+ * `silent` skips the alerts (used for the path preview).
+ */
+export const getSelectedShotsForRender = (silent?: boolean) => {
+  var seq = app.project.activeSequence;
+  if (!seq) {
+    if (!silent) alert('Open a sequence and select the clips to export');
+    return JSON.stringify({ shots: [] });
+  }
+
+  var projectFileName = app.project.name || '';
+  var projectName = projectFileName.replace(/\.prproj$/i, '');
+  var projectVersionMatch = projectFileName.match(/_v(\d+)/);
+  var projectVersion = projectVersionMatch ? projectVersionMatch[1] : '0';
+
+  // Clip nodeId -> name of the video track it sits on ({track} token)
+  var trackNames: { [nodeId: string]: string } = {};
+  for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+    var track = seq.videoTracks[t];
+    for (var c = 0; c < track.clips.numItems; c++) {
+      trackNames[track.clips[c].nodeId] = String(track.name || 'V' + (t + 1));
+    }
+  }
+
+  var selection = seq.getSelection();
+  var shots = [];
+  for (var i = 0; i < selection.length; i++) {
+    var trackItem = selection[i];
+    if (trackItem.mediaType !== 'Video') continue;
+
+    // "SH010_comp_v003.mov" -> "SH010_comp"
+    var shotName = trackItem.name.replace(/\.[a-z0-9]{2,4}$/i, '');
+    var versionMatch = shotName.match(/_v\d/);
+    if (versionMatch) {
+      shotName = shotName.split(versionMatch[0])[0];
+    }
+
+    // Source media info, used for handles
+    var sourceItem = trackItem.projectItem;
+    var sourceFrameDuration = 0;
+    try {
+      var fps = sourceItem.getFootageInterpretation().frameRate;
+      if (fps > 0) sourceFrameDuration = 1 / fps;
+    } catch (e) {}
+    if (!sourceFrameDuration) {
+      sourceFrameDuration = seq.getSettings().videoFrameRate.seconds;
+    }
+
+    shots.push({
+      compName: shotName,
+      clipName: trackItem.name,
+      sourceNodeId: sourceItem ? sourceItem.nodeId : '',
+      sourceInSeconds: trackItem.inPoint.seconds,
+      sourceOutSeconds: trackItem.outPoint.seconds,
+      sourceFrameDuration: sourceFrameDuration,
+      nodeId: trackItem.nodeId,
+      sequenceName: seq.name,
+      trackName: trackNames[trackItem.nodeId] || '',
+      sequenceNodeId: seq.projectItem.nodeId,
+      startSeconds: trackItem.start.seconds,
+      endSeconds: trackItem.end.seconds,
+      projectName: projectName,
+      projectVersion: projectVersion,
+    });
+  }
+
+  if (shots.length === 0 && !silent) {
+    alert('Select the clips to export in the timeline');
+  }
+  return JSON.stringify({ shots: shots });
+};
+
+interface IShotEncodeJob {
+  startSeconds: number;
+  endSeconds: number;
+  outputPath: string;
+  presetPath: string;
+  /** Set when exporting with handles: encode the source media instead */
+  source?: { projectItemNodeId: string; inSeconds: number; outSeconds: number };
+}
+
+var MEDIA_TYPE_ALL = 4;
+
+/**
+ * Queues the source media of a clip between inSeconds and outSeconds.
+ * The project item's own in/out points are used for the range, then restored.
+ */
+const encodeSourceRange = (job: IShotEncodeJob): boolean => {
+  var source = job.source!;
+  var projectItem = getItemFromNodeId(app.project.rootItem, source.projectItemNodeId);
+  if (!projectItem) return false;
+
+  var originalIn = projectItem.getInPoint().seconds;
+  var originalOut = projectItem.getOutPoint().seconds;
+  try {
+    projectItem.setInPoint(source.inSeconds, MEDIA_TYPE_ALL);
+    projectItem.setOutPoint(source.outSeconds, MEDIA_TYPE_ALL);
+    var jobId = app.encoder.encodeProjectItem(
+      projectItem,
+      job.outputPath,
+      job.presetPath,
+      1, // ENCODE_IN_TO_OUT
+      0,
+    );
+    return !!jobId;
+  } finally {
+    projectItem.setInPoint(originalIn, MEDIA_TYPE_ALL);
+    projectItem.setOutPoint(originalOut, MEDIA_TYPE_ALL);
+  }
+};
+
+/**
+ * Queues one Media Encoder job per shot/preset. Each shot is encoded as an
+ * in-to-out range of its sequence: the sequence in/out points are moved to the
+ * clip boundaries before queueing, then restored.
+ */
+export const encodeShotsWithAME = (options: {
+  sequenceNodeId: string;
+  jobs: IShotEncodeJob[];
+  startBatch: boolean;
+}) => {
+  var seq = app.project.activeSequence;
+  if (!seq || seq.projectItem.nodeId !== options.sequenceNodeId) {
+    seq = getSequenceFromNodeId(options.sequenceNodeId) as Sequence;
+  }
+  if (!seq) {
+    return JSON.stringify({ queued: 0, failed: options.jobs.length, error: 'Sequence not found' });
+  }
+
+  // getInPoint()/getOutPoint() return timecode strings, use the Time versions
+  var originalIn = seq.getInPointAsTime().seconds;
+  var originalOut = seq.getOutPointAsTime().seconds;
+  var ENCODE_IN_TO_OUT = 1;
+  var queued = 0;
+  var failed = 0;
+
+  app.encoder.launchEncoder();
+  for (var i = 0; i < options.jobs.length; i++) {
+    var job = options.jobs[i];
+    try {
+      ensureDir(job.outputPath);
+      if (job.source) {
+        if (encodeSourceRange(job)) queued++;
+        else failed++;
+        continue;
+      }
+      seq.setInPoint(job.startSeconds);
+      seq.setOutPoint(job.endSeconds);
+      var jobId = app.encoder.encodeSequence(
+        seq,
+        job.outputPath,
+        job.presetPath,
+        ENCODE_IN_TO_OUT,
+        0,
+      );
+      if (jobId) queued++;
+      else failed++;
+    } catch (e) {
+      failed++;
+    }
+  }
+
+  // Put the sequence back the way it was
+  seq.setInPoint(originalIn);
+  seq.setOutPoint(originalOut);
+
+  if (options.startBatch && queued > 0) {
+    app.encoder.startBatch();
+  }
+  return JSON.stringify({ queued: queued, failed: failed });
+};

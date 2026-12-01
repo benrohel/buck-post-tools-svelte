@@ -5,7 +5,7 @@
   import { SyncLoader } from 'svelte-loading-spinners';
   import path from 'path';
 
-  import MenuSelect from '@/components/MultiSelect/MenuSelect.svelte';
+  import CheckboxDropdown from '@/components/MultiSelect/CheckboxDropdown.svelte';
   import Toggle from '@/components/Toggle/Toggle.svelte';
   import FileBrowser from '@/components/FileBrowser/FileBrowser.svelte';
 
@@ -21,24 +21,20 @@
     filterByDepth,
     SHOT_VIDEO_EXTENSIONS,
     SHOT_IMAGE_EXTENSIONS,
-    type HierarchyFilters,
   } from '@/api/files/buck5-file-browser';
   import { PROJECT_ROOT } from '@/api/files/files';
   import { evalES } from '@/lib/utils/bolt';
-  import { openFile } from '@/lib/utils/utils';
+  import { openFile, revealInFinder } from '@/lib/utils/utils';
   import type { PathItem } from '@/api/exporter';
 
   import { logModule } from '@/lib/logger';
   const log = logModule('shot-explorer');
 
   // tif/tiff and jpg/jpeg are matched together, see filterByExtension
-  const extensionNames = [
-    { value: '', label: 'All Extensions', selected: true },
-    ...[...SHOT_VIDEO_EXTENSIONS, ...SHOT_IMAGE_EXTENSIONS]
-      .map((ext) => ext.slice(1))
-      .filter((ext) => ext !== 'tiff' && ext !== 'jpeg')
-      .map((ext) => ({ value: ext, label: ext, selected: false })),
-  ];
+  const extensionNames = [...SHOT_VIDEO_EXTENSIONS, ...SHOT_IMAGE_EXTENSIONS]
+    .map((ext) => ext.slice(1))
+    .filter((ext) => ext !== 'tiff' && ext !== 'jpeg')
+    .map((ext) => ({ value: ext, label: ext }));
 
   let filteredItems: PathItem[] = [];
   let isLoading = false;
@@ -48,30 +44,33 @@
   let selectedItemIds: Set<string> = new Set();
   let onlyShowLatestVersions = true;
   let flattenView = false;
-  let selectedSequenceName: any = '';
-  let selectedShotName: any = '';
-  let selectedTaskName: any = '';
-  let selectedExtensionName: any = '';
-  let filters: HierarchyFilters;
+  // Selected values per filter, an empty list means "All"
+  let selectedSequences: string[] = [];
+  let selectedShots: string[] = [];
+  let selectedTasks: string[] = [];
+  let selectedExtensions: string[] = [];
 
-  $: shotNames = $buck5ShotLibraryStore.shotNames;
-  $: sequenceNames = $buck5ShotLibraryStore.sequenceNames;
-  $: taskNames = $buck5ShotLibraryStore.taskNames;
+  // The store lists start with an "All ..." entry (value ''), the dropdowns
+  // have their own "All" row so it is dropped here.
+  const toDropdownItems = (options: { value: string; label: string }[]) =>
+    options
+      .filter((o) => o.value !== '')
+      .map((o) => ({ value: o.value, label: o.label }));
+
+  $: shotNames = toDropdownItems($buck5ShotLibraryStore.shotNames);
+  $: sequenceNames = toDropdownItems($buck5ShotLibraryStore.sequenceNames);
+  $: taskNames = toDropdownItems($buck5ShotLibraryStore.taskNames);
   $: pathStructure = $buck5ShotLibraryStore.pathStructure;
   $: existingMediaFiles = $buck5ShotLibraryStore.existingMediaFiles;
-  $: filters = {
-    sequence: [selectedSequenceName.value ? selectedSequenceName.value : ''],
-    shot: [selectedShotName.value ? selectedShotName.value : ''],
-    task: [selectedTaskName.value ? selectedTaskName.value : ''],
-    extension: [selectedExtensionName.value ? selectedExtensionName.value : ''],
-  };
+
+  const matchesSelection = (selection: string[], name: string): boolean =>
+    selection.length === 0 || selection.includes(name);
 
   $: depthFilters = [
     (node: PathItem) => node.name.match('Shots'), // Level 0: only folders containing 'Shots'
-    (node: PathItem) => node.name.match(selectedSequenceName.value), // Level 1: only sequences with 'Main'
-    (node: PathItem) => node.name.match(selectedShotName.value), // Level 2: shots starting with 'Sh'
-    (node: PathItem) => node.name.match(selectedTaskName.value), // Level 3: only CAEN department
-    (node: PathItem) => node.name.includes(''), // Level 4: only v042 files
+    (node: PathItem) => matchesSelection(selectedSequences, node.name), // Level 1: sequences
+    (node: PathItem) => matchesSelection(selectedShots, node.name), // Level 2: shots
+    (node: PathItem) => matchesSelection(selectedTasks, node.name), // Level 3: tasks
   ];
 
   $: filteredItemsAfterDepth = filterByDepth(
@@ -83,7 +82,7 @@
   // Additional filtering by extension
   $: filteredItems = filterByExtension(
     filteredItemsAfterDepth,
-    selectedExtensionName.value,
+    selectedExtensions,
   );
 
   // Flat view: every visible file at the root, in tree order, without folders.
@@ -95,17 +94,37 @@
       }))
     : filteredItems;
 
-  const handleOnMenuChange = (value: any) => {
+  const saveFilterSettings = () => {
     appStore.update((s: AppStore) => ({
       ...s,
       latestBuck5LibrarySettings: {
-        sequenceName: selectedSequenceName.value ?? 'All Sequences',
-        shotName: selectedShotName.value ?? 'All Shots',
-        taskName: selectedTaskName.value ?? 'All Tasks',
-        extensionName: selectedExtensionName.value ?? 'All Extensions',
+        sequenceName: selectedSequences,
+        shotName: selectedShots,
+        taskName: selectedTasks,
+        extensionName: selectedExtensions,
       },
     }));
     localAppStore.set($appStore);
+  };
+
+  /**
+   * Saved filters are lists of values. Older versions saved a single string
+   * ('' or e.g. 'All Shots' meaning everything), so both shapes are accepted.
+   * Values that no longer exist in the library are dropped.
+   */
+  const normalizeFilterSelection = (
+    saved: unknown,
+    options: { value: string }[],
+  ): string[] => {
+    const values = Array.isArray(saved)
+      ? saved
+      : typeof saved === 'string' && saved !== ''
+        ? [saved]
+        : [];
+    const available = new Set(options.map((o) => o.value));
+    return values.filter(
+      (v): v is string => typeof v === 'string' && available.has(v),
+    );
   };
 
   const loadShotLibrary = async (settings?: any) => {
@@ -174,92 +193,57 @@
       isLoaded: true,
     }));
 
-    if (settings) {
-      selectedSequenceName = settings.sequenceName ?? '';
-      selectedShotName = settings.shotName ?? '';
-      selectedTaskName = settings.taskName ?? '';
-    } else {
-      selectedSequenceName = sequenceNamesData[0];
-      selectedShotName = shotNamesData[0];
-      selectedTaskName = taskNamesData[0];
-    }
+    applyStoredFilterSettings(settings, {
+      sequences: sequenceNamesData,
+      shots: shotNamesData,
+      tasks: taskNamesData,
+    });
     isLoading = false;
   };
 
-  // Helper function to apply saved filter settings from appStore
-  const applyStoredFilterSettings = (settings: any) => {
-    if (settings) {
-      // Find matching options in the current data
-      if (settings.sequenceName && sequenceNames.length > 0) {
-        const foundSequence = sequenceNames.find(
-          (item) => item.value === settings.sequenceName,
-        );
-        if (foundSequence) {
-          selectedSequenceName = foundSequence;
-        }
-      }
-
-      if (settings.shotName && shotNames.length > 0) {
-        const foundShot = shotNames.find(
-          (item) => item.value === settings.shotName,
-        );
-        if (foundShot) {
-          selectedShotName = foundShot;
-        }
-      }
-
-      if (settings.taskName && taskNames.length > 0) {
-        const foundTask = taskNames.find(
-          (item) => item.value === settings.taskName,
-        );
-        if (foundTask) {
-          selectedTaskName = foundTask;
-        }
-      }
-
-      if (settings.extensionName && extensionNames.length > 0) {
-        const foundExtension = extensionNames.find(
-          (item) => item.value === settings.extensionName,
-        );
-        if (foundExtension) {
-          selectedExtensionName = foundExtension;
-        }
-      }
-    }
-
-    // Set defaults if nothing was found or no stored settings
-    if (!selectedSequenceName && sequenceNames.length > 0) {
-      selectedSequenceName = sequenceNames[0];
-    }
-    if (!selectedShotName && shotNames.length > 0) {
-      selectedShotName = shotNames[0];
-    }
-    if (!selectedTaskName && taskNames.length > 0) {
-      selectedTaskName = taskNames[0];
-    }
-    if (!selectedExtensionName && extensionNames.length > 0) {
-      selectedExtensionName = extensionNames[0];
-    }
+  // Apply saved filter settings from appStore. Options are passed explicitly
+  // right after a load, since the reactive lists are not updated yet.
+  const applyStoredFilterSettings = (
+    settings: any,
+    options: {
+      sequences: { value: string }[];
+      shots: { value: string }[];
+      tasks: { value: string }[];
+    } = { sequences: sequenceNames, shots: shotNames, tasks: taskNames },
+  ) => {
+    selectedSequences = normalizeFilterSelection(
+      settings?.sequenceName,
+      options.sequences,
+    );
+    selectedShots = normalizeFilterSelection(settings?.shotName, options.shots);
+    selectedTasks = normalizeFilterSelection(settings?.taskName, options.tasks);
+    selectedExtensions = normalizeFilterSelection(
+      settings?.extensionName,
+      extensionNames,
+    );
   };
 
-  // Function to filter files by extension
+  // Function to filter files by extension, an empty list keeps every file
   const filterByExtension = (
     items: PathItem[],
-    extensionFilter: string,
+    extensionFilters: string[],
   ): PathItem[] => {
-    if (!extensionFilter || extensionFilter === '') {
+    if (extensionFilters.length === 0) {
       return items; // No filter applied, return all items
     }
+
+    const accepted = extensionFilters.flatMap((ext) => {
+      const e = ext.toLowerCase();
+      if (e === 'tif') return ['.tif', '.tiff'];
+      if (e === 'jpg') return ['.jpg', '.jpeg'];
+      return [`.${e}`];
+    });
 
     const filterNodeRecursively = (node: PathItem): PathItem | null => {
       if (node.type === 'file') {
         // Sequence names end with the frame range, so match on the pattern
         const fileName = (node.metadata?.pattern ?? node.name).toLowerCase();
-        const ext = extensionFilter.toLowerCase();
-        const hasExtension =
-          fileName.endsWith(`.${ext}`) ||
-          (ext === 'tif' && fileName.endsWith('.tiff')) ||
-          (ext === 'jpg' && fileName.endsWith('.jpeg'));
+        const hasExtension = accepted.some((ext) => fileName.endsWith(ext));
         return hasExtension ? node : null;
       } else if (node.type === 'folder') {
         // For folders, recursively filter children
@@ -286,23 +270,12 @@
   };
 
   const clearFilters = () => {
-    // Reset all filters to default "All" options
-    selectedSequenceName = sequenceNames.length > 0 ? sequenceNames[0] : '';
-    selectedShotName = shotNames.length > 0 ? shotNames[0] : '';
-    selectedTaskName = taskNames.length > 0 ? taskNames[0] : '';
-    selectedExtensionName = extensionNames.length > 0 ? extensionNames[0] : '';
-
-    // Update app store with cleared filters
-    appStore.update((s: AppStore) => ({
-      ...s,
-      latestBuck5LibrarySettings: {
-        sequenceName: '',
-        shotName: '',
-        taskName: '',
-        extensionName: '',
-      },
-    }));
-    localAppStore.set($appStore);
+    // Reset all filters to "All"
+    selectedSequences = [];
+    selectedShots = [];
+    selectedTasks = [];
+    selectedExtensions = [];
+    saveFilterSettings();
   };
 
   // Image sequences are imported from their first frame with isSequence set,
@@ -343,6 +316,14 @@
   ) => {
     const node = findFileNode(filteredItems, event.detail.fileId);
     openFile(getImportOptions(node, event.detail.filePath).filepath);
+  };
+
+  // Sequences are revealed through their first frame (the node path is a #### pattern)
+  const handleRevealFile = (
+    event: CustomEvent<{ fileId: string; filePath: string }>,
+  ) => {
+    const node = findFileNode(filteredItems, event.detail.fileId);
+    revealInFinder(getImportOptions(node, event.detail.filePath).filepath);
   };
 
   const handleImportFile = (
@@ -460,37 +441,42 @@
           <div>
             <input type="text" bind:value={prefix} placeholder="prefix" />
           </div>
-          <MenuSelect
+          <CheckboxDropdown
             items={sequenceNames}
-            placeholder="Shot"
-            bind:value={selectedSequenceName}
-            onChange={handleOnMenuChange}
+            allLabel="All Shots"
+            pluralLabel="shots"
+            bind:selected={selectedSequences}
+            onChange={saveFilterSettings}
           />
         {:else}
-          <MenuSelect
+          <CheckboxDropdown
             items={sequenceNames}
-            placeholder="Sequence"
-            bind:value={selectedSequenceName}
-            onChange={handleOnMenuChange}
+            allLabel="All Sequences"
+            pluralLabel="sequences"
+            bind:selected={selectedSequences}
+            onChange={saveFilterSettings}
           />
-          <MenuSelect
+          <CheckboxDropdown
             items={shotNames}
-            placeholder="Shot"
-            bind:value={selectedShotName}
-            onChange={handleOnMenuChange}
+            allLabel="All Shots"
+            pluralLabel="shots"
+            bind:selected={selectedShots}
+            onChange={saveFilterSettings}
           />
         {/if}
-        <MenuSelect
+        <CheckboxDropdown
           items={taskNames}
-          placeholder="Task"
-          bind:value={selectedTaskName}
-          onChange={handleOnMenuChange}
+          allLabel="All Tasks"
+          pluralLabel="tasks"
+          bind:selected={selectedTasks}
+          onChange={saveFilterSettings}
         />
-        <MenuSelect
+        <CheckboxDropdown
           items={extensionNames}
-          placeholder="Extension"
-          bind:value={selectedExtensionName}
-          onChange={handleOnMenuChange}
+          allLabel="All Extensions"
+          pluralLabel="extensions"
+          bind:selected={selectedExtensions}
+          onChange={saveFilterSettings}
         />
         <button on:click={clearFilters}>
           <CircleX size={16} />
@@ -510,6 +496,7 @@
           showFileActions={true}
           allowMultiSelect={true}
           on:openFile={handleOpenFile}
+          on:revealFile={handleRevealFile}
           on:importFile={handleImportFile}
           on:importFiles={handleImportFiles}
           on:selectionChange={handleSelectionChange}
