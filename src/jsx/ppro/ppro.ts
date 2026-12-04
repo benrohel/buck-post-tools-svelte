@@ -357,14 +357,63 @@ export const replaceMedia = function (options: IReplaceMediaOptions) {
 interface IImportOptions {
   filepath: string;
   isSequence: boolean;
+  /** Import into a sub bin of the target bin with this name (created if missing) */
+  subBinName?: string;
+  /** Target bin, from getImportTargetBinId(). Defaults to the current insertion bin */
+  targetBinNodeId?: string;
 }
+
+var PROJECT_ITEM_TYPE_BIN = 2;
+
+/** Returns the direct child bin of `parent` named `name`, or null. */
+const findChildBin = (parent: ProjectItem, name: string): ProjectItem | null => {
+  for (var i = 0; i < parent.children.numItems; i++) {
+    var child = parent.children[i];
+    if (child.type === PROJECT_ITEM_TYPE_BIN && child.name === name) {
+      return child;
+    }
+  }
+  return null;
+};
+
+/**
+ * nodeId of the bin selected in the Project panel (root if none).
+ * Read it once before a batch of imports: importing changes the selection,
+ * so the insertion bin would move after the first file.
+ */
+export const getImportTargetBinId = (): string => {
+  var bin = app.project.getInsertionBin() || app.project.rootItem;
+  return bin.nodeId;
+};
+
+/**
+ * Target bin (by nodeId, else the current insertion bin, else root),
+ * optionally a sub bin of it named `subBinName`, only created if missing.
+ */
+const getImportTargetBin = (
+  subBinName?: string,
+  targetBinNodeId?: string
+): ProjectItem => {
+  var targetBin: ProjectItem = targetBinNodeId
+    ? getItemFromNodeId(app.project.rootItem, targetBinNodeId)
+    : app.project.getInsertionBin() || app.project.rootItem;
+  if (!subBinName) return targetBin;
+
+  var subBin = findChildBin(targetBin, subBinName);
+  if (!subBin) {
+    targetBin.createBin(subBinName);
+    subBin = findChildBin(targetBin, subBinName);
+  }
+  return subBin || targetBin;
+};
+
 export const importMediaFile = (options: IImportOptions) => {
   const f = new File(options.filepath);
   mediaExists(options.filepath);
-  app.project.importFiles(
+  return app.project.importFiles(
     [f.fsName],
     true,
-    app.project.rootItem,
+    getImportTargetBin(options.subBinName, options.targetBinNodeId),
     options.isSequence
   );
 };

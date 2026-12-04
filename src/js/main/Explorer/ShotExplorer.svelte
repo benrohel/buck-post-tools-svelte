@@ -11,7 +11,7 @@
 
   import { buck5Server } from '@/stores/server-store';
   import { appStore, type AppStore } from '@/stores/app-store';
-  import { localAppStore } from '@/stores/local-storage';
+  import { createShotBins, localAppStore } from '@/stores/local-storage';
   import { buck5ShotLibraryStore } from '@/stores/buck5-shot-library-store';
   import { notifications } from '@/stores/notifications-store';
 
@@ -44,6 +44,7 @@
   let selectedItemIds: Set<string> = new Set();
   let onlyShowLatestVersions = true;
   let flattenView = false;
+  $: isPremiere = $appStore.appId === 'PPRO';
   // Selected values per filter, an empty list means "All"
   let selectedSequences: string[] = [];
   let selectedShots: string[] = [];
@@ -292,8 +293,32 @@
       : { filepath: node?.path ?? fallbackPath, isSequence: false };
   };
 
-  const importNode = (node: PathItem | null, fallbackPath: string) => {
-    const importOptions = getImportOptions(node, fallbackPath);
+  // ".../shots/{sequence}/{shot}/{task}/..." -> "{shot}"
+  const getShotName = (filePath: string): string | undefined => {
+    const parts = filePath.split(/[\\/]/);
+    const shotsIndex = parts.findIndex((p) => p.toLowerCase() === 'shots');
+    return shotsIndex >= 0 ? parts[shotsIndex + 2] || undefined : undefined;
+  };
+
+  // Imports go into the bin selected in the Project panel (Premiere),
+  // inside a sub bin named after the shot when "shot folders" is on.
+  // Read once per import batch, the selected bin changes after each import
+  const getTargetBinId = async (): Promise<string | undefined> =>
+    isPremiere ? (await evalES('getImportTargetBinId()')) || undefined : undefined;
+
+  const importNode = (
+    node: PathItem | null,
+    fallbackPath: string,
+    targetBinNodeId?: string,
+  ) => {
+    const importOptions = {
+      ...getImportOptions(node, fallbackPath),
+      targetBinNodeId,
+      subBinName:
+        isPremiere && $createShotBins
+          ? getShotName(node?.path ?? fallbackPath)
+          : undefined,
+    };
     evalES(`importMediaFile(${JSON.stringify(importOptions)})`).then((res) => {
       res ? true : false;
     });
@@ -326,22 +351,25 @@
     revealInFinder(getImportOptions(node, event.detail.filePath).filepath);
   };
 
-  const handleImportFile = (
+  const handleImportFile = async (
     event: CustomEvent<{ fileId: string; filePath: string }>,
   ) => {
     importNode(
       findFileNode(filteredItems, event.detail.fileId),
       event.detail.filePath,
+      await getTargetBinId(),
     );
   };
 
-  const handleImportFiles = (
+  const handleImportFiles = async (
     event: CustomEvent<{ fileIds: string[]; filePaths: string[] }>,
   ) => {
+    const targetBinNodeId = await getTargetBinId();
     for (let i = 0; i < event.detail.filePaths.length; i++) {
       importNode(
         findFileNode(filteredItems, event.detail.fileIds[i]),
         event.detail.filePaths[i],
+        targetBinNodeId,
       );
     }
   };
@@ -354,16 +382,18 @@
 
   const importAllVisible = async () => {
     if (fileBrowserRef) {
+      const targetBinNodeId = await getTargetBinId();
       for (const node of getAllFilesFromTree(filteredItems)) {
-        importNode(node, node.path);
+        importNode(node, node.path, targetBinNodeId);
       }
     }
   };
 
   const importSelectedItems = async () => {
     if (fileBrowserRef && selectedItemIds.size > 0) {
+      const targetBinNodeId = await getTargetBinId();
       for (const node of fileBrowserRef.getSelectedItems()) {
-        importNode(node, node.path);
+        importNode(node, node.path, targetBinNodeId);
       }
     }
   };
@@ -410,6 +440,12 @@
           <span>latest versions</span>
           <Toggle bind:checked={flattenView} />
           <span>flatten</span>
+          {#if isPremiere}
+            <Toggle bind:checked={$createShotBins} />
+            <span title="Import each shot into its own bin, inside the bin selected in the Project panel"
+              >shot folders</span
+            >
+          {/if}
         </div>
         <div class="flex-row-end">
           {#if $buck5ShotLibraryStore.lastUpdated}

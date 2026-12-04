@@ -118,6 +118,9 @@ export const pproShotExportTaskVersion = createLocalStore<{
   version: number;
 }>('pproshotexporttaskversion', { task: '', version: 1 });
 
+/** Shot Explorer (Premiere): import each shot into its own sub bin */
+export const createShotBins = createLocalStore<boolean>('createshotbins', false);
+
 export const localAppStore = createLocalStore<AppStore>(
   'localappstore',
   defaultAppStore

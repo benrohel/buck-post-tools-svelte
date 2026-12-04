@@ -62,12 +62,9 @@
       filteredToolList[0];
   };
 
+  // The Shot Library default is handled by the Explorer tab
   onMount(() => {
-    if ($appStore.defaultToBuck5ShotLibrary && appId === 'PPRO') {
-      selectedMode = toolList[4];
-    } else {
-      selectedMode = toolList[0];
-    }
+    selectedMode = filteredToolList[0] ?? toolList[0];
   });
 </script>
 
@@ -77,4 +74,4 @@
   onChange={handleOnMenuChange}
 />
 
-<svelte:component this={selectedMode.component} />
+<svelte:component this={selectedMode?.component} />

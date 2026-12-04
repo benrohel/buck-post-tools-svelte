@@ -30,12 +30,12 @@
       component: ExportSequenceCSV,
       apps: ['PPRO'],
     },
-    {
-      value: 'aquarium',
-      label: 'Publish to Aquarium',
-      component: PublishToAquarium,
-      apps: ['PPRO'],
-    },
+    // {
+    //   value: 'aquarium',
+    //   label: 'Publish to Aquarium',
+    //   component: PublishToAquarium,
+    //   apps: ['PPRO'],
+    // },
     {
       value: 'still',
       label: 'Stills',

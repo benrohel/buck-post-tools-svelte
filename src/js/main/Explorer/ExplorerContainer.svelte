@@ -47,11 +47,11 @@
   };
 
   onMount(() => {
-    if ($appStore.defaultToBuck5ShotLibrary && $appStore.appId === 'PPRO') {
-      selectedMode = toolList[4];
-    } else {
-      selectedMode = toolList[0];
-    }
+    const defaultMode =
+      $appStore.defaultToBuck5ShotLibrary && $appStore.appId === 'PPRO'
+        ? filteredToolList.find((tool) => tool.value === 'shotLibrary')
+        : undefined;
+    selectedMode = defaultMode ?? filteredToolList[0] ?? toolList[0];
   });
 </script>
 
@@ -61,4 +61,4 @@
   onChange={handleOnMenuChange}
 />
 
-<svelte:component this={selectedMode.component} />
+<svelte:component this={selectedMode?.component} />
