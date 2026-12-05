@@ -196,7 +196,8 @@
           },
           v,
         );
-      });
+      })
+      .catch((error) => log.error('Update check failed', error as Error));
     }
   });
 </script>

@@ -78,21 +78,24 @@ const compareVersions = (
 }
 
 
-const getLocalVersion = () => {
-  const manifestPath = path.join(__dirname, 'CSXS', 'manifest.xml');
-  const manifestContent = fs.readFileSync(manifestPath, 'utf-8');
-  const doc = new DOMParser().parseFromString(manifestContent, 'text/xml');
-  const extension = doc.getElementsByTagName('Extension')[0];
-  if (!extension) {
-    throw new Error('No <Extension> tag found in manifest.xml');
+/**
+ * Installed version, read from ExtensionBundleVersion in the panel's
+ * manifest.xml (the version Adobe uses for the extension). Falls back to
+ * `fallbackVersion` (the version compiled into the panel) if unreadable.
+ */
+const getLocalVersion = (fallbackVersion?: string) => {
+  try {
+    const manifestPath = path.join(__dirname, 'CSXS', 'manifest.xml');
+    const manifestContent = fs.readFileSync(manifestPath, 'utf-8');
+    const doc = new DOMParser().parseFromString(manifestContent, 'text/xml');
+    const manifest = doc.getElementsByTagName('ExtensionManifest')[0];
+    const bundleVersion = manifest?.getAttribute('ExtensionBundleVersion');
+    if (bundleVersion) return parseLocalVersion(bundleVersion);
+    log.warn('No ExtensionBundleVersion in manifest.xml', { manifestPath });
+  } catch (error) {
+    log.warn('Failed to read manifest.xml version', { error });
   }
-
-  const version = extension.getAttribute('Version');
-  if (!version) {
-    throw new Error('No Version attribute found in <Extension>');
-  }
-
-  return parseLocalVersion(version);
+  return fallbackVersion ? parseLocalVersion(fallbackVersion) : null;
 }
 
 const parseLocalVersion = (version: string): { major: number, minor: number, micro: number } | null => {
@@ -113,8 +116,12 @@ const parseLocalVersion = (version: string): { major: number, minor: number, mic
 
 
 export const checkForUpdate = async (extensionVersion: string) => {
-
-  const versionsFolder = path.join(SHARED_FOLDER(), 'PREMIERE', 'buck-tools');
+  const sharedFolder = SHARED_FOLDER();
+  const versionsFolder = path.join(sharedFolder, 'PREMIERE', 'buck-tools');
+  if (!sharedFolder || !fs.existsSync(versionsFolder)) {
+    log.warn('Update folder not found', { versionsFolder });
+    return null;
+  }
   const versionFiles = fs.readdirSync(versionsFolder)
     .filter((f) => f.endsWith('.zxp'))
     .filter((f) => !f.startsWith('.'));
@@ -129,13 +136,17 @@ export const checkForUpdate = async (extensionVersion: string) => {
     remoteVersionCount: remoteVersions.length,
     latestRemote: remoteVersions[remoteVersions.length - 1]?.version
   });
-  const localVersion = getLocalVersion();
-  log.debug('Local version', { version: localVersion });
+  const localVersion = getLocalVersion(extensionVersion);
   if (!localVersion) return null;
   const latestVersion = remoteVersions.sort((a, b) => {
     return compareVersions(a.version, b.version);
   }).pop();
 
+  log.info('Update check', {
+    local: localVersion,
+    latest: latestVersion?.version,
+    latestPath: latestVersion?.path,
+  });
   if (!latestVersion) return null;
 
   if (compareVersions(localVersion, latestVersion.version) >= 0) return null;
